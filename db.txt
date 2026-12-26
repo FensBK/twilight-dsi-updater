@@ -1,3 +1,5 @@
 1
 ,
 TWiLight Menu++ (DSi),sdroot,ANY,v27.25.1,DS-Homebrew,https://github.com/FensBK/twilight-dsi-updater/releases/download/twilight-v27.25.1/TWiLightMenu-DSi-v27.25.1.zip,TWiLightMenu-DSi-v27.25.1.zip,35505340,
+Add-on: Virtual Console,sdroot,ANY,v27.25.1,DS-Homebrew,https://github.com/FensBK/twilight-dsi-updater/releases/download/twilight-v27.25.1/AddOn-VirtualConsole-DSi-or-Flashcard-v27.25.1.zip,AddOn-VirtualConsole-DSi-or-Flashcard-v27.25.1.zip,6373164,
+Add-on: Multimedia,sdroot,ANY,v27.25.1,DS-Homebrew,https://github.com/FensBK/twilight-dsi-updater/releases/download/twilight-v27.25.1/AddOn-Multimedia-v27.25.1.zip,AddOn-Multimedia-v27.25.1.zip,1138148,
