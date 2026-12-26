@@ -24,6 +24,7 @@ Atualize o [TWiLight Menu++](https://github.com/DS-Homebrew/TWiLightMenu) direto
 1. Deixe o DSi no carregador e abra o Kekatsu.
 2. Em **Databases**, escolha **TWiLight**.
 3. **Browse all** → **TWiLight Menu++ (DSi)** → **Download** → **Yes**.
+4. Se você usa os add-ons **Virtual Console** ou **Multimedia**, atualize-os também pela mesma lista. O TWiLight desativa add-ons de versões antigas.
 
 São necessários uns 90 MB livres no SD.
 
@@ -31,7 +32,7 @@ São necessários uns 90 MB livres no SD.
 
 - Se o Wi-Fi cair, o download continua de onde parou, até depois de fechar o app.
 - Todos os arquivos são extraídos em uma pasta temporária e conferidos antes de qualquer troca.
-- Os arquivos substituídos vão para `/Kekatsu/backup`. Para voltar à versão anterior, copie o conteúdo dessa pasta para a raiz do SD.
+- Os arquivos substituídos vão para `/Kekatsu/backup`. Para voltar à versão anterior, copie o conteúdo dessa pasta para a raiz do SD. Só fica guardado o backup da última instalação.
 - Se o DSi desligar durante a troca, abra o Kekatsu de novo e ele termina a instalação. Se nem o menu abrir, copie o backup pelo PC.
 - A pasta `title` só é instalada em quem usa hiyaCFW.
 
@@ -61,5 +62,6 @@ Update TWiLight Menu++ directly on a Nintendo DSi over Wi-Fi. Every 6 hours this
 2. Add this line to `Kekatsu/databases.txt`:
    `TWiLight=https://raw.githubusercontent.com/FensBK/twilight-dsi-updater/main/db.txt`
 3. Open Kekatsu, load that database and download TWiLight Menu++ (DSi).
+4. If you use the Virtual Console or Multimedia add-ons, update them from the same list.
 
 Replaced files are kept in `/Kekatsu/backup`. HTTPS certificates aren't validated (same as the original Kekatsu), so avoid public Wi-Fi networks.
