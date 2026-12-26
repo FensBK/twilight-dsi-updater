@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['kekatsu/**', 'scripts/**', '.github/workflows/update.yml']
+    paths: ['kekatsu/**', 'mods/**', 'scripts/**', '.github/workflows/update.yml']
 
 permissions:
   contents: write
@@ -52,6 +52,23 @@ jobs:
               --notes "Unmodified files from https://github.com/DS-Homebrew/TWiLightMenu/releases/tag/$VERSION repackaged as ZIP. The source code (GPL-3.0) is available there."
           gh release upload "$TAG" --clobber out/*.zip
 
+      - name: Publish the live music mod
+        if: steps.build.outputs.mod == 'true'
+        env:
+          VERSION: ${{ steps.build.outputs.mod_version }}
+          TAG: ${{ steps.build.outputs.mod_tag }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --latest=false --target main \
+              --title "Live DSi Music $VERSION (mod)" \
+              --notes "Modified dsimenu.srldr and settings.srldr of TWiLight Menu++. No sounds are included, see the README. Source code (GPL-3.0): $(cat mods/live-music/source.txt)"
+          gh release upload "$TAG" --clobber out/mod/*.zip
+
+      - name: Update the list
+        if: steps.build.outputs.new == 'true' || steps.build.outputs.mod == 'true'
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
           # The list is only updated once the file can be downloaded
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

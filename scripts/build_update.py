@@ -5,7 +5,9 @@ database file.
 
 Usage: build_update.py <owner/repo> <output dir> [--force]
 
-Outputs "new=true" to $GITHUB_OUTPUT if there is a new version to publish.
+Outputs "new=true" to $GITHUB_OUTPUT if there is a new version to publish, and
+"mod=true" if the live music mod has to be published. The mod replaces programs of
+one exact version of TWiLight Menu++, so it is only listed next to that version.
 """
 
 import json
@@ -20,6 +22,9 @@ from pathlib import Path
 
 UPSTREAM = 'DS-Homebrew/TWiLightMenu'
 DB_FILE = Path('db.txt')
+
+MOD_DIR = Path('mods/live-music')
+MOD_TITLE = 'Mod: Live DSi Music'
 
 # For each package:
 # - What the official guide says to copy when updating. hiyaCFW users also need
@@ -73,13 +78,35 @@ def latest_release():
     return tag, urls
 
 
-def is_published(version):
+def published_lines():
+    """Returns the lines of the current list by title"""
     if not DB_FILE.exists():
-        return False
+        return {}
     lines = DB_FILE.read_text().splitlines()
-    entries = [line.split(lines[1]) for line in lines[2:]]
-    published = {(e[0], e[3]) for e in entries}
-    return published == {(p['title'], version) for p in PACKAGES}
+    return {line.split(lines[1])[0]: line for line in lines[2:]}
+
+
+def is_published(version, current):
+    return all(p['title'] in current
+               and current[p['title']].split(',')[3] == version for p in PACKAGES)
+
+
+def mod_version(version):
+    """Returns the version of the mod, or None if it was not built for this
+    version of TWiLight Menu++"""
+    if (MOD_DIR / 'twilight-version.txt').read_text().strip() != version:
+        return None
+    return f"{version}-m{(MOD_DIR / 'revision.txt').read_text().strip()}"
+
+
+def make_mod_zip(dest):
+    source = MOD_DIR / 'files'
+    with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for path in sorted(p for p in source.rglob('*') if p.is_file()):
+            # Sounds belong to Nintendo and must never be published
+            if path.suffix != '.srldr':
+                sys.exit(f'Unexpected file in the mod: {path}')
+            z.write(path, path.relative_to(source).as_posix())
 
 
 def make_zip(package, source, dest):
@@ -120,7 +147,16 @@ def main():
     version, urls = latest_release()
     if version is None:
         return
-    if is_published(version) and '--force' not in sys.argv:
+    force = '--force' in sys.argv
+    current = published_lines()
+    new = force or not is_published(version, current)
+    mod = mod_version(version)
+    new_mod = mod is not None and (
+        force or MOD_TITLE not in current
+        or current[MOD_TITLE].split(',')[3] != mod)
+    if mod is None:
+        print(f'The live music mod has not been built for {version} yet')
+    if not new and not new_mod:
         print(f'{version} is already published')
         return
 
@@ -128,20 +164,37 @@ def main():
     tag = f'twilight-{version}'
     lines = ['1', ',']
 
-    for package in PACKAGES:
-        name = f"{package['asset'].removesuffix('.7z')}-{version}.zip"
-        dest = out_dir / name
-        convert(package, urls[package['asset']], dest)
+    def add(title, entry_version, author, entry_tag, dest):
         lines.append(','.join([
-            package['title'], 'sdroot', 'ANY', version, 'DS-Homebrew',
-            f'https://github.com/{repo}/releases/download/{tag}/{name}',
-            name, str(dest.stat().st_size), '']))
+            title, 'sdroot', 'ANY', entry_version, author,
+            f'https://github.com/{repo}/releases/download/{entry_tag}/{dest.name}',
+            dest.name, str(dest.stat().st_size), '']))
+
+    for package in PACKAGES:
+        if new:
+            dest = out_dir / f"{package['asset'].removesuffix('.7z')}-{version}.zip"
+            convert(package, urls[package['asset']], dest)
+            add(package['title'], version, 'DS-Homebrew', tag, dest)
+        else:
+            lines.append(current[package['title']])
+
+    mod_tag = f'live-music-{mod}'
+    if new_mod:
+        mod_out = out_dir / 'mod'
+        mod_out.mkdir(exist_ok=True)
+        dest = mod_out / f'LiveDSiMusic-{mod}.zip'
+        make_mod_zip(dest)
+        add(MOD_TITLE, mod, 'FensBK', mod_tag, dest)
+    elif mod is not None:
+        lines.append(current[MOD_TITLE])
 
     DB_FILE.write_text('\n'.join(lines) + '\n')
 
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a') as f:
-            f.write(f'new=true\nversion={version}\ntag={tag}\n')
+            f.write(f'version={version}\ntag={tag}\n'
+                    f'new={str(new).lower()}\nmod={str(new_mod).lower()}\n'
+                    f'mod_version={mod}\nmod_tag={mod_tag}\n')
 
 
 if __name__ == '__main__':

@@ -28,6 +28,18 @@ Atualize o [TWiLight Menu++](https://github.com/DS-Homebrew/TWiLightMenu) direto
 
 São necessários uns 90 MB livres no SD.
 
+## Mod: música do DSi ao vivo
+
+O item **Mod: Live DSi Music** troca o `dsimenu.srldr` e o `settings.srldr` por versões que tocam a música do menu do DSi sorteando as notas na hora, como no console original.
+
+- Só aparece na lista quando existe para a versão atual do TWiLight. Instale depois do **TWiLight Menu++ (DSi)**, e de novo a cada atualização.
+- **Não inclui sons.** Sem estes arquivos no SD, extraídos do seu próprio DSi, o menu toca as músicas normais do TWiLight:
+  - `_nds/TWiLightMenu/addons/DSi Menu Music.sdat`
+  - `_nds/TWiLightMenu/addons/DSi Settings Music.sdat`
+- Para remover, instale de novo o **TWiLight Menu++ (DSi)** pela lista.
+
+O código-fonte (GPL-3.0) está no [fork do TWiLight](https://github.com/FensBK/TWiLightMenu/tree/musica-dsi-ao-vivo).
+
 ## Segurança da instalação
 
 - Se o Wi-Fi cair, o download continua de onde parou, até depois de fechar o app.
@@ -63,5 +75,7 @@ Update TWiLight Menu++ directly on a Nintendo DSi over Wi-Fi. Every 6 hours this
    `TWiLight=https://raw.githubusercontent.com/FensBK/twilight-dsi-updater/main/db.txt`
 3. Open Kekatsu, load that database and download TWiLight Menu++ (DSi).
 4. If you use the Virtual Console or Multimedia add-ons, update them from the same list.
+
+**Mod: Live DSi Music** replaces two TWiLight programs with [modified ones](https://github.com/FensBK/TWiLightMenu/tree/musica-dsi-ao-vivo) that synthesize the randomized DSi Menu music live. It contains no sounds: they have to come from your own DSi. Install it again after each TWiLight update; it's only listed when it matches the current version.
 
 Replaced files are kept in `/Kekatsu/backup`. HTTPS certificates aren't validated (same as the original Kekatsu), so avoid public Wi-Fi networks.
