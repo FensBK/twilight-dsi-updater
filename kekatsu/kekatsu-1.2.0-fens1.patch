@@ -1,0 +1,817 @@
+diff --git a/build.py b/build.py
+index 666d066..9349625 100644
+--- a/build.py
++++ b/build.py
+@@ -5,7 +5,7 @@ import os
+ import shutil
+ from architectds.architectds import *
+ 
+-APP_VERSION = '1.2.0'
++APP_VERSION = '1.2.0-fens1'
+ NDS_FILE_NAME = 'Kekatsu.nds'
+ RELEASE_DIR = 'release'
+ 
+@@ -17,7 +17,7 @@ arm9 = Arm9Binary(
+           'mbedx509', 'curl',
+           'png', 'z'],
+     libdirs=['${BLOCKSDS}/libs/dswifi', '${BLOCKSDS}/libs/libnds',
+-             '${BLOCKSDSEXT}/mbedtls', '${BLOCKSDSEXT}/libcurl']
++             '${BLOCKSDSEXT}/mbedtls', '${BLOCKSDSEXT}/libcurl', '${BLOCKSDSEXT}/png']
+ )
+ 
+ arm9.add_grit(['source/gfx', 'source/gui/gfx'], out_dir='')
+diff --git a/source/config.h b/source/config.h
+index 791ff34..23d78fe 100644
+--- a/source/config.h
++++ b/source/config.h
+@@ -1,9 +1,9 @@
+ #pragma once
+ 
+ #define APP_NAME "Kekatsu"
+-#define APP_VERSION "1.2.0"
++#define APP_VERSION "1.2.0-fens1"
+ #define APPDATA_DIR "/" APP_NAME
+ #define CACHE_DIR APPDATA_DIR "/cache" 
+ 
+-#define UPDATE_URL_APP "https://github.com/cavv-dev/Kekatsu-DS/releases/latest/download/Kekatsu.nds"
+-#define UPDATE_URL_VERSION "https://github.com/cavv-dev/Kekatsu-DS/releases/latest/download/version.txt"
++#define UPDATE_URL_APP "https://github.com/FensBK/twilight-dsi-updater/releases/download/kekatsu/Kekatsu.nds"
++#define UPDATE_URL_VERSION "https://github.com/FensBK/twilight-dsi-updater/releases/download/kekatsu/version.txt"
+diff --git a/source/install.c b/source/install.c
+new file mode 100644
+index 0000000..f41fd12
+--- /dev/null
++++ b/source/install.c
+@@ -0,0 +1,256 @@
++#include "config.h"
++#include "install.h"
++
++#include "minizip/unzip.h"
++#include "utils/filesystem.h"
++#include "utils/strings.h"
++#include <fat.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/statvfs.h>
++
++#define COPY_BUFFER_SIZE (32 * 1024)
++#define SPACE_MARGIN (4 * 1024 * 1024)
++#define LAUNCHER_TITLE_DIR "/title/00030004/53524c41"
++
++typedef InstallStatus (*EntryHandler)(unzFile zip, const char* name, const unz_file_info* info, void* arg);
++
++// Never write outside of the root of the SD card or in the directories that are
++// used during the installation.
++static bool isSafeName(const char* name)
++{
++    if (name[0] == '\0' || name[0] == '/' || strchr(name, '\\') || strchr(name, ':') || strstr(name, ".."))
++        return false;
++
++    return strncasecmp(name, APP_NAME "/", strlen(APP_NAME) + 1) != 0;
++}
++
++// The "title" directory is only meant for hiyaCFW users
++static bool isWanted(const char* name)
++{
++    if (strncmp(name, "title/", 6) != 0)
++        return true;
++
++    return fileExists("/hiya.dsi") || dirExists(LAUNCHER_TITLE_DIR);
++}
++
++static InstallStatus forEachFile(const char* zipPath, EntryHandler handler, void* arg)
++{
++    unzFile zip = unzOpen(zipPath);
++    if (!zip)
++        return INSTALL_ERR_BAD_ZIP;
++
++    InstallStatus status = INSTALL_SUCCESS;
++    int result = unzGoToFirstFile(zip);
++
++    while (result == UNZ_OK) {
++        char name[256];
++        unz_file_info info;
++
++        if (unzGetCurrentFileInfo(zip, &info, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK
++            || info.size_filename >= sizeof(name) || !isSafeName(name)) {
++            status = INSTALL_ERR_BAD_ZIP;
++            break;
++        }
++
++        if (name[strlen(name) - 1] != '/' && isWanted(name)) {
++            status = handler(zip, name, &info, arg);
++            if (status != INSTALL_SUCCESS)
++                break;
++        }
++
++        result = unzGoToNextFile(zip);
++    }
++
++    if (status == INSTALL_SUCCESS && result != UNZ_END_OF_LIST_OF_FILE)
++        status = INSTALL_ERR_BAD_ZIP;
++
++    unzClose(zip);
++    return status;
++}
++
++static InstallStatus addSize(unzFile zip, const char* name, const unz_file_info* info, void* arg)
++{
++    *(uint64_t*)arg += info->uncompressed_size;
++    return INSTALL_SUCCESS;
++}
++
++struct StageData {
++    char* buffer;
++    uint64_t total;
++    uint64_t done;
++    InstallProgressCallback progress;
++};
++
++static InstallStatus stageFile(unzFile zip, const char* name, const unz_file_info* info, void* arg)
++{
++    struct StageData* data = arg;
++
++    char path[PATH_MAX];
++    joinPath(path, INSTALL_STAGING_DIR, name);
++
++    if (!createDirStructure(path))
++        return INSTALL_ERR_STAGING;
++
++    if (unzOpenCurrentFile(zip) != UNZ_OK)
++        return INSTALL_ERR_BAD_ZIP;
++
++    FILE* fp = fopen(path, "wb");
++    if (!fp) {
++        unzCloseCurrentFile(zip);
++        return INSTALL_ERR_STAGING;
++    }
++
++    InstallStatus status = INSTALL_SUCCESS;
++    int bytesRead;
++    while ((bytesRead = unzReadCurrentFile(zip, data->buffer, COPY_BUFFER_SIZE)) > 0) {
++        if (fwrite(data->buffer, 1, bytesRead, fp) != (size_t)bytesRead) {
++            status = INSTALL_ERR_STAGING;
++            break;
++        }
++
++        data->done += bytesRead;
++        if (data->progress)
++            data->progress(data->done * 100 / data->total);
++    }
++
++    if (fclose(fp) != 0 && status == INSTALL_SUCCESS)
++        status = INSTALL_ERR_STAGING;
++
++    // This returns an error if the CRC doesn't match
++    if (unzCloseCurrentFile(zip) != UNZ_OK || bytesRead < 0) {
++        if (status == INSTALL_SUCCESS)
++            status = INSTALL_ERR_BAD_ZIP;
++    }
++
++    return status;
++}
++
++static InstallStatus commitFile(unzFile zip, const char* name, const unz_file_info* info, void* arg)
++{
++    char staged[PATH_MAX], dest[PATH_MAX], backup[PATH_MAX];
++    joinPath(staged, INSTALL_STAGING_DIR, name);
++    joinPath(dest, "/", name);
++    joinPath(backup, INSTALL_BACKUP_DIR, name);
++
++    // When resuming an interrupted installation this file is already in place
++    if (!fileExists(staged))
++        return fileExists(dest) ? INSTALL_SUCCESS : INSTALL_ERR_ROLLED_BACK;
++
++    if (fileExists(dest)) {
++        if (!createDirStructure(backup) || rename(dest, backup) != 0)
++            return INSTALL_ERR_ROLLED_BACK;
++
++        // Files with the read-only attribute couldn't be deleted later
++        FAT_setAttr(backup, ATTR_ARCHIVE);
++    } else if (!createDirStructure(dest)) {
++        // The parent of files located at the root always exists
++        if (strchr(name, '/'))
++            return INSTALL_ERR_ROLLED_BACK;
++    }
++
++    if (rename(staged, dest) != 0)
++        return INSTALL_ERR_ROLLED_BACK;
++
++    return INSTALL_SUCCESS;
++}
++
++static InstallStatus restoreFile(unzFile zip, const char* name, const unz_file_info* info, void* arg)
++{
++    char dest[PATH_MAX], backup[PATH_MAX];
++    joinPath(dest, "/", name);
++    joinPath(backup, INSTALL_BACKUP_DIR, name);
++
++    if (!fileExists(backup))
++        return INSTALL_SUCCESS;
++
++    if (fileExists(dest) && !deleteFile(dest))
++        *(bool*)arg = false;
++    else if (rename(backup, dest) != 0)
++        *(bool*)arg = false;
++
++    return INSTALL_SUCCESS;
++}
++
++static InstallStatus commitAll(const char* zipPath)
++{
++    InstallStatus status = forEachFile(zipPath, commitFile, NULL);
++
++    if (status != INSTALL_SUCCESS) {
++        bool restored = true;
++        if (forEachFile(zipPath, restoreFile, &restored) != INSTALL_SUCCESS)
++            restored = false;
++
++        status = restored ? INSTALL_ERR_ROLLED_BACK : INSTALL_ERR_ROLLBACK_FAILED;
++    }
++
++    deleteFile(INSTALL_JOURNAL_PATH);
++    deleteDir(INSTALL_STAGING_DIR);
++    return status;
++}
++
++InstallStatus installZip(const char* zipPath, InstallProgressCallback progress)
++{
++    struct StageData data = { .progress = progress };
++
++    InstallStatus status = forEachFile(zipPath, addSize, &data.total);
++    if (status != INSTALL_SUCCESS)
++        return status;
++    if (data.total == 0)
++        return INSTALL_ERR_BAD_ZIP;
++
++    if (dirExists(INSTALL_STAGING_DIR) && !deleteDir(INSTALL_STAGING_DIR))
++        return INSTALL_ERR_STAGING;
++
++    struct statvfs fs;
++    if (statvfs("/", &fs) == 0 && (uint64_t)fs.f_bfree * fs.f_frsize < data.total + SPACE_MARGIN)
++        return INSTALL_ERR_NO_SPACE;
++
++    data.buffer = malloc(COPY_BUFFER_SIZE);
++    if (!data.buffer)
++        return INSTALL_ERR_STAGING;
++
++    status = forEachFile(zipPath, stageFile, &data);
++    free(data.buffer);
++
++    // From here on, all files are known to be good. The previous backup is only
++    // discarded now, right before creating the new one.
++    if (status == INSTALL_SUCCESS && dirExists(INSTALL_BACKUP_DIR) && !deleteDir(INSTALL_BACKUP_DIR))
++        status = INSTALL_ERR_STAGING;
++
++    if (status == INSTALL_SUCCESS) {
++        FILE* fp = fopen(INSTALL_JOURNAL_PATH, "w");
++        if (!fp || fputs(zipPath, fp) < 0)
++            status = INSTALL_ERR_STAGING;
++        if (fp && fclose(fp) != 0)
++            status = INSTALL_ERR_STAGING;
++        if (status != INSTALL_SUCCESS)
++            deleteFile(INSTALL_JOURNAL_PATH);
++    }
++
++    if (status != INSTALL_SUCCESS) {
++        deleteDir(INSTALL_STAGING_DIR);
++        return status;
++    }
++
++    return commitAll(zipPath);
++}
++
++bool installIsPending(char* zipPath, size_t size)
++{
++    FILE* fp = fopen(INSTALL_JOURNAL_PATH, "r");
++    if (!fp)
++        return false;
++
++    bool found = fgets(zipPath, size, fp) != NULL;
++    fclose(fp);
++
++    return found && fileExists(zipPath);
++}
++
++InstallStatus installResume(const char* zipPath)
++{
++    return commitAll(zipPath);
++}
+diff --git a/source/install.h b/source/install.h
+new file mode 100644
+index 0000000..b8c3b42
+--- /dev/null
++++ b/source/install.h
+@@ -0,0 +1,35 @@
++#pragma once
++#include <stdbool.h>
++#include <stddef.h>
++
++// Entries that use this platform name are installed to the root of the SD card
++// instead of being extracted to the download directory.
++#define INSTALL_PLATFORM "sdroot"
++
++#define INSTALL_DOWNLOAD_DIR APPDATA_DIR "/download"
++#define INSTALL_STAGING_DIR APPDATA_DIR "/staging"
++#define INSTALL_BACKUP_DIR APPDATA_DIR "/backup"
++#define INSTALL_JOURNAL_PATH APPDATA_DIR "/installing.txt"
++
++typedef enum {
++    INSTALL_SUCCESS,
++    INSTALL_ERR_BAD_ZIP, // The archive is damaged, nothing was modified
++    INSTALL_ERR_NO_SPACE, // Not enough free space, nothing was modified
++    INSTALL_ERR_STAGING, // Couldn't write temporary files, nothing was modified
++    INSTALL_ERR_ROLLED_BACK, // Couldn't replace a file, previous files restored
++    INSTALL_ERR_ROLLBACK_FAILED, // Previous files are in the backup directory
++} InstallStatus;
++
++typedef void (*InstallProgressCallback)(size_t percent);
++
++// Extracts the archive to a temporary directory, checks the CRC of all files,
++// and only then swaps them with the ones in the SD card. The replaced files are
++// kept in the backup directory.
++InstallStatus installZip(const char* zipPath, InstallProgressCallback progress);
++
++// Returns true if an installation was interrupted while replacing files. The
++// path of the archive is written to zipPath.
++bool installIsPending(char* zipPath, size_t size);
++
++// Finishes an interrupted installation.
++InstallStatus installResume(const char* zipPath);
+diff --git a/source/main.c b/source/main.c
+index 1b456f5..6a3babe 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -4,6 +4,7 @@
+ #include "filesystem.h"
+ #include "gui/text.h"
+ #include "gui/video.h"
++#include "install.h"
+ #include "menu.h"
+ #include "networking.h"
+ #include "settings.h"
+@@ -35,6 +36,31 @@ static void handleInit(bool result, const char* infoMessage, const char* errorMe
+         exit(1);
+ }
+ 
++// If the console was turned off while files were being replaced, finish the
++// installation before anything else. This doesn't need an internet connection.
++static void finishPendingInstall(void)
++{
++    char zipPath[PATH_MAX];
++    if (!installIsPending(zipPath, sizeof(zipPath)))
++        return;
++
++    printf("Finishing the interrupted\ninstallation...");
++
++    switch (installResume(zipPath)) {
++    case INSTALL_SUCCESS:
++        printf("Ok!\n");
++        break;
++    case INSTALL_ERR_ROLLBACK_FAILED:
++        printf("\n\nFailed. Copy the contents of\n/Kekatsu/backup to the root of\nthe SD card.\n");
++        sleepSeconds(15);
++        break;
++    default:
++        printf("\n\nFailed. The previous version was\nrestored.\n");
++        sleepSeconds(5);
++        break;
++    }
++}
++
+ int main(int argc, char** argv)
+ {
+     consoleDemoInit();
+@@ -43,6 +69,7 @@ int main(int argc, char** argv)
+     printf("Initializing\n\n");
+ 
+     handleInit(initFat(), "Filesystem...", "\n\nFailed to initialize filesystem\n", 5, true);
++    finishPendingInstall();
+     handleInit(initNetworking() == NETWORKING_INIT_SUCCESS, "Networking...", "\n\nFailed to initialize networking:\nwifi connection failed\n", 5, true);
+     handleInit((createDir(APPDATA_DIR) && createDir(CACHE_DIR)), "Directories...", "\n\nFailed to initialize directories\n", 5, true);
+     handleInit((defaultSettings() && loadSettings()), "Settings...", "\n\nLoaded default settings\n", 3, false);
+diff --git a/source/menu.c b/source/menu.c
+index 6db7482..45118ec 100644
+--- a/source/menu.c
++++ b/source/menu.c
+@@ -15,6 +15,7 @@
+ #include "gui/screen.h"
+ #include "gui/text.h"
+ #include "gui/video.h"
++#include "install.h"
+ #include "lButton_png.h"
+ #include "main.h"
+ #include "navbarBrowseIcon_png.h"
+@@ -28,6 +29,7 @@
+ #include "utils/math.h"
+ #include "utils/strings.h"
+ #include <nds.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ // Current menu
+@@ -524,9 +526,60 @@ static size_t downloadProgressCallback(void* clientp, curl_off_t dltotal, curl_o
+     return 0;
+ }
+ 
++#define DOWNLOAD_MAX_RETRIES 8
++
++static bool reconnectCancelled;
++
++static bool reconnectFrame(void)
++{
++    guiLoop();
++    drawScreens();
++
++    if (getGuiButtonState(dlData.cancelBtn) == GUI_BUTTON_STATE_CLICKED) {
++        resetGuiButtonState(dlData.cancelBtn);
++        reconnectCancelled = true;
++    }
++
++    return !reconnectCancelled;
++}
++
++static size_t getPathSize(const char* path)
++{
++    struct stat statbuf;
++    return (stat(path, &statbuf) == 0) ? statbuf.st_size : 0;
++}
++
++// Downloads a big file, reconnecting and resuming if the connection is lost.
++// It only gives up after several attempts in a row without any progress.
++static DownloadStatus downloadWithRetries(const char* path, const char* url, const char* fileName, size_t expectedSize)
++{
++    int retries = 0;
++    reconnectCancelled = false;
++
++    while (1) {
++        size_t sizeBefore = getPathSize(path);
++
++        DownloadStatus status = downloadFileResumable(path, url, expectedSize, downloadProgressCallback);
++        if (status != DOWNLOAD_ERR_PERFORM_FAILED)
++            return status;
++
++        if (getPathSize(path) > sizeBefore)
++            retries = 0;
++        else if (++retries >= DOWNLOAD_MAX_RETRIES)
++            return status;
++
++        setGuiTextText(dlData.fileNameTxt, tr("Connection lost. Reconnecting..."));
++        reconnectWifi(reconnectFrame);
++        if (reconnectCancelled)
++            return DOWNLOAD_STOPPED;
++        setGuiTextText(dlData.fileNameTxt, fileName);
++    }
++}
++
+ // Sets up the download progress interface and starts the download
+ // Returns the download status
+-static DownloadStatus downloadGui(const char* path, const char* url, const char* fileName)
++// If expectedSize isn't 0, the download is resumed when the connection is lost
++static DownloadStatus downloadGui(const char* path, const char* url, const char* fileName, size_t expectedSize)
+ {
+     GuiScreen bottomScreen = newGuiScreen(GUI_SCREEN_LCD_BOTTOM);
+ 
+@@ -572,7 +625,11 @@ static DownloadStatus downloadGui(const char* path, const char* url, const char*
+ 
+     setActiveScreens(NULL, bottomScreen);
+ 
+-    DownloadStatus dlStatus = downloadFile(path, url, downloadProgressCallback);
++    DownloadStatus dlStatus;
++    if (expectedSize)
++        dlStatus = downloadWithRetries(path, url, fileName, expectedSize);
++    else
++        dlStatus = downloadFile(path, url, downloadProgressCallback);
+ 
+     freeGuiScreen(bottomScreen);
+     freeGuiBox(bg);
+@@ -589,9 +646,129 @@ static DownloadStatus downloadGui(const char* path, const char* url, const char*
+     return dlStatus;
+ }
+ 
++// Path of the file that holds the version of an installed entry
++static void getInstalledVersionPath(char* path, Entry e)
++{
++    char* name = strdup(getEntryTitle(e));
++    safeStr(name);
++    sprintf(path, "%s/installed_%.64s.txt", APPDATA_DIR, name);
++    free(name);
++}
++
++static void installProgress(size_t percent)
++{
++    static size_t lastPercent = 100;
++    if (percent == lastPercent)
++        return;
++    lastPercent = percent;
++
++    char message[64];
++    snprintf(message, sizeof(message), "%s %u %%", tr("Preparing and checking files..."), (unsigned int)percent);
++    showMessage(message);
++}
++
++static void showInstallResult(InstallStatus status)
++{
++    const char* message = NULL;
++
++    switch (status) {
++    case INSTALL_SUCCESS:
++        if (windowPrompt(tr("Info"), tr("Installation completed. The previous files are in /Kekatsu/backup. Do you want to reboot now?"), tr("Yes"), tr("No")))
++            switchMenu(MENU_EXIT);
++        return;
++    case INSTALL_ERR_BAD_ZIP:
++        message = tr("The downloaded file is damaged. Nothing was modified, please try again.");
++        break;
++    case INSTALL_ERR_NO_SPACE:
++        message = tr("Not enough free space in the SD card. Nothing was modified.");
++        break;
++    case INSTALL_ERR_STAGING:
++        message = tr("Could not write to the SD card. Nothing was modified.");
++        break;
++    case INSTALL_ERR_ROLLED_BACK:
++        message = tr("Could not replace a file. The previous version was restored.");
++        break;
++    case INSTALL_ERR_ROLLBACK_FAILED:
++        message = tr("Installation failed. Copy the contents of /Kekatsu/backup to the root of the SD card before rebooting.");
++        break;
++    }
++
++    windowPrompt(tr("Error"), message, tr("Ok"), NULL);
++}
++
++// Handles the download and installation of entries that go to the SD card root
++static void installEntry(Entry e)
++{
++    char message[256];
++    char versionPath[PATH_MAX];
++    char installedVersion[32] = "?";
++
++    getInstalledVersionPath(versionPath, e);
++    FILE* fp = fopen(versionPath, "r");
++    if (fp) {
++        if (fgets(installedVersion, sizeof(installedVersion), fp))
++            installedVersion[strcspn(installedVersion, "\r\n")] = '\0';
++        fclose(fp);
++    }
++
++    snprintf(message, sizeof(message), "%s\n%s: %s\n%s: %s", tr("Install to the root of the SD card?"),
++        tr("Installed"), installedVersion, tr("New"), getEntryVersion(e));
++    if (!windowPrompt(getEntryTitle(e), message, tr("Yes"), tr("No")))
++        return;
++
++    u32 battery = getBatteryLevel();
++    if (!(battery & BATTERY_CHARGER_CONNECTED) && (battery & BATTERY_LEVEL_MASK) <= BATTERY_LEVEL_DS_LOW) {
++        windowPrompt(tr("Error"), tr("The battery is low. Please connect the charger and try again."), tr("Ok"), NULL);
++        return;
++    }
++
++    char* fileName = strdup(getEntryFileName(e));
++    safeStr(fileName);
++    char zipPath[PATH_MAX];
++    joinPath(zipPath, INSTALL_DOWNLOAD_DIR, fileName);
++    free(fileName);
++
++    // Keep partial downloads of this version, but not of any other one
++    if (!fileExists(zipPath) && dirExists(INSTALL_DOWNLOAD_DIR))
++        deleteDir(INSTALL_DOWNLOAD_DIR);
++
++    if (!createDirR(INSTALL_DOWNLOAD_DIR)) {
++        windowPrompt(tr("Error"), tr("Could not write to the SD card. Nothing was modified."), tr("Ok"), NULL);
++        return;
++    }
++
++    DownloadStatus dlStatus = downloadGui(zipPath, getEntryUrl(e), getEntryFileName(e), getEntrySize(e));
++    if (dlStatus != DOWNLOAD_SUCCESS) {
++        if (dlStatus != DOWNLOAD_STOPPED)
++            windowPrompt(tr("Error"), tr("Download failed. Try again to continue from where it stopped."), tr("Ok"), NULL);
++        return;
++    }
++
++    InstallStatus status = installZip(zipPath, installProgress);
++
++    if (status == INSTALL_SUCCESS) {
++        fp = fopen(versionPath, "w");
++        if (fp) {
++            fprintf(fp, "%s\n", getEntryVersion(e));
++            fclose(fp);
++        }
++    }
++
++    // Keep the archive if installing it later can work
++    if (status == INSTALL_SUCCESS || status == INSTALL_ERR_BAD_ZIP)
++        deleteFile(zipPath);
++
++    showInstallResult(status);
++}
++
+ // Handles the download of the given entry
+ static void downloadEntry(Entry e)
+ {
++    if (strcmp(getEntryPlatform(e), INSTALL_PLATFORM) == 0) {
++        installEntry(e);
++        return;
++    }
++
+     char downloadDirPath[PATH_MAX];
+     char downloadFilePath[PATH_MAX];
+     char tempMessage[128];
+@@ -603,13 +780,13 @@ static void downloadEntry(Entry e)
+ 
+     joinPath(downloadFilePath, downloadDirPath, getEntryFileName(e));
+ 
+-    if (!createDir(downloadDirPath)) {
++    if (strcmp(downloadDirPath, "/") != 0 && !createDirR(downloadDirPath)) {
+         snprintf(tempMessage, sizeof(tempMessage), "%s: %s", tr("Download failed"), tr("could not create download directory"));
+         windowPrompt(tr("Error"), tempMessage, tr("Ok"), NULL);
+         return;
+     }
+ 
+-    DownloadStatus dlStatus = downloadGui(downloadFilePath, getEntryUrl(e), getEntryFileName(e));
++    DownloadStatus dlStatus = downloadGui(downloadFilePath, getEntryUrl(e), getEntryFileName(e), 0);
+ 
+     switch (dlStatus) {
+     case DOWNLOAD_STOPPED:
+@@ -738,7 +915,7 @@ static void downloadUpdate(void)
+     char downloadFilePath[PATH_MAX];
+     joinPath(downloadFilePath, workDir, UPDATE_TEMP_FILENAME);
+ 
+-    DownloadStatus dlStatus = downloadGui(downloadFilePath, UPDATE_URL_APP, UPDATE_FILENAME);
++    DownloadStatus dlStatus = downloadGui(downloadFilePath, UPDATE_URL_APP, UPDATE_FILENAME, 0);
+ 
+     if (dlStatus != DOWNLOAD_SUCCESS) {
+         if (dlStatus != DOWNLOAD_STOPPED)
+@@ -1355,7 +1532,8 @@ static void downloadMenu(void)
+ {
+     downloadEntry(selectedEntry);
+ 
+-    switchMenu(MENU_BROWSE);
++    if (menu != MENU_EXIT)
++        switchMenu(MENU_BROWSE);
+ }
+ 
+ #define MAX_DATABASES_DISPLAY 8
+diff --git a/source/networking.c b/source/networking.c
+index a4279f4..5f236a0 100644
+--- a/source/networking.c
++++ b/source/networking.c
+@@ -4,6 +4,7 @@
+ #include <dswifi9.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #define BUFFER_SIZE 1024 * 1024 // 1 MiB
+@@ -114,6 +115,127 @@ DownloadStatus downloadFile(const char* path, const char* url, size_t (*download
+     return DOWNLOAD_SUCCESS;
+ }
+ 
++struct ResumeData {
++    curl_off_t offset;
++    curl_off_t total;
++    size_t (*callback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
++};
++
++static int resumeProgressCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
++{
++    struct ResumeData* data = (struct ResumeData*)clientp;
++
++    if (data->callback)
++        data->callback(NULL, data->total, data->offset + dlnow, 0, 0);
++
++    // The write callback isn't called if the connection has stalled, so the
++    // download needs to be stopped from here as well.
++    return stopDownloadSignal ? 1 : 0;
++}
++
++static curl_off_t getFileSize(const char* path)
++{
++    struct stat statbuf;
++    return (stat(path, &statbuf) == 0) ? statbuf.st_size : 0;
++}
++
++DownloadStatus downloadFileResumable(const char* path, const char* url, size_t expectedSize, size_t (*downloadProgressCallback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t))
++{
++    stopDownloadSignal = false;
++
++    curl_off_t offset = getFileSize(path);
++    if (offset > expectedSize) {
++        unlink(path);
++        offset = 0;
++    }
++
++    if (offset == expectedSize)
++        return DOWNLOAD_SUCCESS;
++
++    CURL* curl = curl_easy_init();
++    if (!curl)
++        return DOWNLOAD_ERR_INIT_FAILED;
++
++    struct WriteData writeData = { .fp = fopen(path, "ab") };
++    if (!writeData.fp) {
++        curl_easy_cleanup(curl);
++        return DOWNLOAD_ERR_FILE_OPEN_FAILED;
++    }
++
++    writeData.buffer = (char*)malloc(BUFFER_SIZE);
++    if (!writeData.buffer) {
++        fclose(writeData.fp);
++        curl_easy_cleanup(curl);
++        return DOWNLOAD_ERR_INIT_FAILED;
++    }
++
++    struct ResumeData resumeData = { .offset = offset, .total = expectedSize, .callback = downloadProgressCallback };
++
++    curl_easy_setopt(curl, CURLOPT_URL, url);
++    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
++    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
++    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L); // Don't save error pages
++    curl_easy_setopt(curl, CURLOPT_USERAGENT, USER_AGENT);
++    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeDataCallback);
++    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &writeData);
++    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
++    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 100L);
++    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 15L);
++    curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, offset);
++    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
++    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &resumeData);
++    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, resumeProgressCallback);
++
++    CURLcode res = curl_easy_perform(curl);
++
++    long httpCode = 0;
++    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
++    curl_easy_cleanup(curl);
++
++    if (writeData.bufferPos > 0)
++        fwrite(writeData.buffer, 1, writeData.bufferPos, writeData.fp);
++
++    free(writeData.buffer);
++    bool closed = fclose(writeData.fp) == 0;
++
++    if (stopDownloadSignal)
++        return DOWNLOAD_STOPPED;
++
++    if (res == CURLE_HTTP_RETURNED_ERROR && httpCode >= 400 && httpCode < 500)
++        return DOWNLOAD_ERR_NOT_OK;
++
++    if (res != CURLE_OK || !closed || getFileSize(path) != expectedSize)
++        return DOWNLOAD_ERR_PERFORM_FAILED;
++
++    return DOWNLOAD_SUCCESS;
++}
++
++bool reconnectWifi(bool (*frameCallback)(void))
++{
++    Wifi_DisconnectAP();
++
++    // Give the driver some time to process the request
++    for (int i = 0; i < 60; i++) {
++        if (!frameCallback())
++            return false;
++    }
++
++    Wifi_AutoConnect();
++
++    for (int i = 0; i < 60 * 30; i++) {
++        if (!frameCallback())
++            return false;
++
++        int status = Wifi_AssocStatus();
++        if (status == ASSOCSTATUS_ASSOCIATED)
++            return true;
++        if (status == ASSOCSTATUS_CANNOTCONNECT)
++            return false;
++    }
++
++    return false;
++}
++
+ void stopDownload(void)
+ {
+     stopDownloadSignal = true;
+diff --git a/source/networking.h b/source/networking.h
+index 05fa7ac..6875848 100644
+--- a/source/networking.h
++++ b/source/networking.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <curl/curl.h>
++#include <stdbool.h>
+ 
+ typedef enum {
+     NETWORKING_INIT_SUCCESS,
+@@ -17,5 +18,11 @@ typedef enum {
+ 
+ NetworkingInitStatus initNetworking(void);
+ DownloadStatus downloadFile(const char* path, const char* url, size_t (*downloadProgressCallback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t));
++// Downloads a file of a known size. If the file already exists, the download
++// continues from where it was interrupted. The file is kept on failure.
++DownloadStatus downloadFileResumable(const char* path, const char* url, size_t expectedSize, size_t (*downloadProgressCallback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t));
++// Reconnects to the access point. The callback is called once per frame until
++// it's connected, and it can return false to give up.
++bool reconnectWifi(bool (*frameCallback)(void));
+ void stopDownload(void);
+ DownloadStatus downloadToString(char* result, size_t bufferSize, const char* url);

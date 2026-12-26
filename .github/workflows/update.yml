@@ -1,0 +1,62 @@
+name: Update
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['kekatsu/**', 'scripts/**', '.github/workflows/update.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 7-Zip
+        run: command -v 7z || (sudo apt-get update && sudo apt-get install -y p7zip-full)
+
+      - name: Publish Kekatsu
+        if: github.event_name != 'schedule'
+        run: |
+          gh release view kekatsu >/dev/null 2>&1 || \
+            gh release create kekatsu --latest=false --target main \
+              --title "Kekatsu (modified)" \
+              --notes "Kekatsu DS with the changes described in the README. Original by Cavv (MIT)."
+          gh release upload kekatsu --clobber \
+            kekatsu/Kekatsu.nds kekatsu/version.txt kekatsu/LICENSE
+
+      - name: Check for a new TWiLight Menu++
+        id: build
+        run: python3 scripts/build_update.py "$GITHUB_REPOSITORY" out
+
+      - name: Publish the update
+        if: steps.build.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+          TAG: ${{ steps.build.outputs.tag }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --target main \
+              --title "TWiLight Menu++ $VERSION (DSi)" \
+              --notes "Unmodified files from https://github.com/DS-Homebrew/TWiLightMenu/releases/tag/$VERSION repackaged as ZIP. The source code (GPL-3.0) is available there."
+          gh release upload "$TAG" --clobber "$ZIP"
+
+          # The list is only updated once the file can be downloaded
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add db.txt
+          git commit -m "TWiLight Menu++ $VERSION"
+          git pull --rebase origin main
+          git push origin HEAD:main
