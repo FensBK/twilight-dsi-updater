@@ -57,6 +57,7 @@ O patch está em [`kekatsu/`](kekatsu) e se aplica ao commit `eb6bd7a` do Kekats
 - Biblioteca de Wi-Fi atualizada, que corrige o erro `len <= p->tot_len`.
 - Instalação na raiz do SD para itens com a plataforma `sdroot`.
 - Downloads funcionam mesmo sem a pasta `roms`.
+- Corrigido o erro "Data abort" ao passar do último item em listas com menos de 5 itens.
 - O app procura as próprias atualizações neste repositório.
 
 ## Créditos
